@@ -16,11 +16,20 @@ import {
 import { FormModal } from "../components/FormModal.js";
 import { shared } from "../styles/shared.js";
 
+// Los mismos tipos que acepta el servidor (y usa la app de escritorio).
 const MOVEMENT_TYPES = [
   { value: "ENTRADA", label: "Entrada" },
   { value: "SALIDA", label: "Salida" },
-  { value: "AJUSTE", label: "Ajuste" },
+  { value: "CONTEO", label: "Conteo físico" },
 ];
+
+function newOperationKey() {
+  return `movil-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function formatNumber(value) {
+  return new Intl.NumberFormat("es-HN", { maximumFractionDigits: 3 }).format(Number(value ?? 0));
+}
 
 function formatDate(value) {
   if (!value) {
@@ -46,6 +55,8 @@ export function InventarioScreen({ token }) {
   const [movementType, setMovementType] = useState("ENTRADA");
   const [quantity, setQuantity] = useState("");
   const [reason, setReason] = useState("");
+  const [operationKey, setOperationKey] = useState(newOperationKey);
+  const isCount = movementType === "CONTEO";
 
   async function loadMovements() {
     setLoading(true);
@@ -93,11 +104,12 @@ export function InventarioScreen({ token }) {
     };
   }, [productSearch, token]);
 
-  function openForm() {
+  function openForm(type = "ENTRADA") {
     setSelectedProduct(null);
     setProductSearch("");
     setProducts([]);
-    setMovementType("ENTRADA");
+    setMovementType(type);
+    setOperationKey(newOperationKey());
     setQuantity("");
     setReason("");
     setError("");
@@ -111,8 +123,10 @@ export function InventarioScreen({ token }) {
       return;
     }
 
-    if (!quantity || Number(quantity) <= 0) {
-      setError("Escribe una cantidad válida.");
+    const value = Number(String(quantity).replace(",", "."));
+
+    if (quantity === "" || !Number.isFinite(value) || (isCount ? value < 0 : value <= 0)) {
+      setError(isCount ? "Escribe cuánto contaste (puede ser 0)." : "Escribe una cantidad válida.");
       return;
     }
 
@@ -120,15 +134,31 @@ export function InventarioScreen({ token }) {
     setError("");
 
     try {
-      await createInventoryMovement(token, {
+      const response = await createInventoryMovement(token, {
         productoId: selectedProduct.id,
-        tipo: movementType,
-        cantidad: quantity,
+        tipoMovimiento: movementType,
+        cantidad: String(value),
         motivo: reason,
+        claveOperacion: operationKey,
       });
+      const movement = response?.movimiento;
 
-      setShowForm(false);
-      setSuccess("Movimiento registrado.");
+      if (isCount) {
+        // Al contar se hacen muchos productos seguidos: el formulario queda
+        // abierto en Conteo, listo para el siguiente producto.
+        setSuccess(
+          `Conteo guardado: ${selectedProduct.nombre}. ${movement?.motivo ?? ""} Existencia nueva: ${formatNumber(movement?.saldoPosterior ?? value)}.`,
+        );
+        setSelectedProduct(null);
+        setProductSearch("");
+        setQuantity("");
+        setReason("");
+        setOperationKey(newOperationKey());
+      } else {
+        setShowForm(false);
+        setSuccess(movementType === "ENTRADA" ? "Entrada registrada." : "Salida registrada.");
+      }
+
       await loadMovements();
     } catch (requestError) {
       setError(requestError.message);
@@ -171,19 +201,27 @@ export function InventarioScreen({ token }) {
         />
       )}
 
-      <TouchableOpacity onPress={openForm} style={shared.fab}>
+      <TouchableOpacity onPress={() => openForm("ENTRADA")} style={shared.fab}>
         <Text style={shared.fabText}>+</Text>
       </TouchableOpacity>
 
       <FormModal onClose={() => setShowForm(false)} title="Registrar movimiento" visible={showForm}>
             {error ? <Text style={shared.error}>{error}</Text> : null}
+            {success && isCount ? <Text style={shared.success}>{success}</Text> : null}
 
             <View style={shared.field}>
               <Text style={shared.label}>Producto *</Text>
 
               {selectedProduct ? (
                 <View style={shared.row}>
-                  <Text style={[shared.input, shared.rowField]}>{selectedProduct.nombre}</Text>
+                  <View style={shared.rowField}>
+                    <Text style={shared.input}>{selectedProduct.nombre}</Text>
+                    {isCount ? (
+                      <Text style={shared.cardMeta}>
+                        El sistema tiene {formatNumber(selectedProduct.stock)}. Escribe lo que contaste; la diferencia se calcula al guardar.
+                      </Text>
+                    ) : null}
+                  </View>
 
                   <TouchableOpacity
                     onPress={() => setSelectedProduct(null)}
@@ -211,6 +249,7 @@ export function InventarioScreen({ token }) {
                       style={shared.card}
                     >
                       <Text style={shared.cardTitle}>{product.nombre}</Text>
+                      <Text style={shared.cardMeta}>{formatNumber(product.stock)} disponibles</Text>
                     </TouchableOpacity>
                   ))}
                 </>
@@ -223,7 +262,11 @@ export function InventarioScreen({ token }) {
               {MOVEMENT_TYPES.map((type) => (
                 <TouchableOpacity
                   key={type.value}
-                  onPress={() => setMovementType(type.value)}
+                  onPress={() => {
+                    setMovementType(type.value);
+                    setError("");
+                    setSuccess("");
+                  }}
                   style={[shared.chip, movementType === type.value && shared.chipActive]}
                 >
                   <Text style={shared.chipText}>{type.label}</Text>
@@ -232,10 +275,10 @@ export function InventarioScreen({ token }) {
             </View>
 
             <View style={shared.field}>
-              <Text style={shared.label}>Cantidad *</Text>
+              <Text style={shared.label}>{isCount ? "Cantidad contada *" : "Cantidad *"}</Text>
 
               <TextInput
-                keyboardType="numeric"
+                keyboardType="decimal-pad"
                 onChangeText={setQuantity}
                 placeholder="0"
                 style={shared.input}
@@ -248,7 +291,7 @@ export function InventarioScreen({ token }) {
 
               <TextInput
                 onChangeText={setReason}
-                placeholder="Ejemplo: mercancía dañada"
+                placeholder={isCount ? "Opcional" : "Ejemplo: mercancía dañada"}
                 style={shared.input}
                 value={reason}
               />
@@ -259,7 +302,7 @@ export function InventarioScreen({ token }) {
                 onPress={() => setShowForm(false)}
                 style={shared.secondaryButton}
               >
-                <Text style={shared.secondaryButtonText}>Cancelar</Text>
+                <Text style={shared.secondaryButtonText}>{isCount ? "Terminar" : "Cancelar"}</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -268,7 +311,7 @@ export function InventarioScreen({ token }) {
                 style={shared.primaryButton}
               >
                 <Text style={shared.primaryButtonText}>
-                  {saving ? "Guardando..." : "Guardar"}
+                  {saving ? "Guardando..." : isCount ? "Guardar conteo" : "Guardar"}
                 </Text>
               </TouchableOpacity>
             </View>
